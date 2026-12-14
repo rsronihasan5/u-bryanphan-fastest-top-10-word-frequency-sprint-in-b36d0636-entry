@@ -51,7 +51,7 @@ function grow() {
     h ^= h >>> 16;
     h = Math.imul(h, 0x85ebca6b);
     h ^= h >>> 13;
-    let idx = (h >>> 0) & mask;
+    let idx = h & mask; // mask < 2^31, so signed & is already non-negative
     while (lens[idx] !== 0) idx = (idx + 1) & mask;
     starts[idx] = st;
     lens[idx] = len;
@@ -71,12 +71,23 @@ while (i < n) {
   while (i < n && buf[i] <= 32) i++; // space, tab, LF, CR are all <= 32; letters are > 32
   if (i >= n) break;
   const st = i;
-  let len = 0;
-  let key = 0;
-  while (i < n && buf[i] > 32 && len < 6) {
-    key |= (buf[i] - 96) << (25 - 5 * len);
-    i++;
-    len++;
+  // Pack the first six letters, unrolled: one comparison and a constant
+  // shift per letter instead of a loop with three conditions and a computed
+  // shift (measured ~8% faster on the practice input, neutral elsewhere).
+  // The whitespace skip above guarantees a letter at st, and buf[i] past the
+  // end is undefined, which compares false against > 32, so the nested
+  // checks need no explicit bounds test.
+  let len = 1;
+  let key = (buf[i] - 96) << 25;
+  i++;
+  if (buf[i] > 32) { key |= (buf[i] - 96) << 20; i++; len = 2;
+    if (buf[i] > 32) { key |= (buf[i] - 96) << 15; i++; len = 3;
+      if (buf[i] > 32) { key |= (buf[i] - 96) << 10; i++; len = 4;
+        if (buf[i] > 32) { key |= (buf[i] - 96) << 5; i++; len = 5;
+          if (buf[i] > 32) { key |= buf[i] - 96; i++; len = 6; }
+        }
+      }
+    }
   }
   let h = key;
   if (i < n && buf[i] > 32) {
@@ -93,7 +104,7 @@ while (i < n) {
   h ^= h >>> 16;
   h = Math.imul(h, 0x85ebca6b);
   h ^= h >>> 13;
-  let idx = (h >>> 0) & mask;
+  let idx = h & mask; // mask < 2^31, so signed & is already non-negative
   for (;;) {
     const l = lens[idx];
     if (l === 0) {
@@ -110,7 +121,9 @@ while (i < n) {
       if (dcount > cap >> 1) grow();
       break;
     }
-    if (l === len && keys[idx] === key) {
+    // Key first: it is far more discriminating than length, and an empty
+    // slot's key is 0, which no real word's key can be.
+    if (keys[idx] === key && l === len) {
       if (len <= 6) { counts[idx]++; break; }
       let eq = true;
       const s0 = starts[idx];
